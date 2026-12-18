@@ -20,7 +20,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: DeterminateSystems/nix-installer-action@main
 
       - name: Update flake.lock (scheduled runs)
@@ -45,7 +45,7 @@ jobs:
       group: deploy
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # scheduled runs deploy the commit made by the check job
           ref: ${{ github.event_name == 'schedule' && 'main' || github.sha }}
