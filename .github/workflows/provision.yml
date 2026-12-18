@@ -1,0 +1,84 @@
+name: provision
+
+# Installs NixOS on a fresh Ubuntu VM with nixos-anywhere. WIPES THE TARGET DISK.
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "Host from flake.nix to install (its disk is wiped)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: ubuntu-24.04-arm
+    env:
+      HOST: ${{ inputs.host }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: SSH setup
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          ip=$(nix eval --raw ".#deploy.nodes.$HOST.hostname")
+          echo "IP=$ip" >> "$GITHUB_ENV"
+
+      - name: Install NixOS
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          extra=$(mktemp -d)
+          install -d -m 755 "$extra/var/lib/sops-nix"
+          printf '%s\n' "$SOPS_AGE_KEY" > "$extra/var/lib/sops-nix/key.txt"
+          chmod 600 "$extra/var/lib/sops-nix/key.txt"
+          nix run github:nix-community/nixos-anywhere -- \
+            --flake ".#$HOST" \
+            --extra-files "$extra" \
+            -i ~/.ssh/deploy \
+            --target-host "root@$IP"
+          rm -rf "$extra"
+
+      - name: Wait for the installed system
+        run: |
+          sleep 30
+          for i in $(seq 60); do
+            name=$(ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o ConnectTimeout=5 "root@$IP" cat /etc/hostname 2>/dev/null || true)
+            [ "$name" = "$HOST" ] && exit 0
+            sleep 10
+          done
+          echo "::error::$HOST did not come back as NixOS"; exit 1
+
+      - name: Record the host key
+        run: |
+          ssh-keyscan -t ed25519 "$IP" > /tmp/hostkey
+          [ -s /tmp/hostkey ]
+          ssh-keygen -R "$IP" -f keys/known_hosts || true
+          rm -f keys/known_hosts.old
+          cat /tmp/hostkey >> keys/known_hosts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add keys/known_hosts
+          git commit -m "known_hosts: $HOST ($IP)"
+          git push
+
+      - name: Check services
+        run: |
+          sudo apt-get install -y fish
+          for i in $(seq 12); do
+            fish tests/test-jumphost.fish "$IP" && exit 0
+            sleep 10
+          done
+          exit 1

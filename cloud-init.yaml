@@ -1,0 +1,12 @@
+#cloud-config
+# OCI Ubuntu A1 VM -> ready for nixos-anywhere.
+# Only enables root SSH with the CI deploy key; the provision workflow does the rest.
+disable_root: false
+ssh_pwauth: false
+ssh_import_id:
+  - gh:guno327
+
+runcmd:
+  - install -d -m 700 /root/.ssh
+  - echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDU28aYv33fhjviZ4p5AWazd/U/5gI3G/pTcazvSdCZy jumphost-deploy' >> /root/.ssh/authorized_keys
+  - chmod 600 /root/.ssh/authorized_keys

@@ -1,0 +1,11 @@
+keys:
+  - &gunnar 8821c0948c4286beb2fe9308bf48b4e0c22b5c18
+  - &jumphost age18l0dq4xypp26xhy38qpp0n37je4as9u2endc78yd54lydeu8t52qx7hn8d
+
+creation_rules:
+  - path_regex: secrets/[^/]+\.yaml$
+    key_groups:
+      - pgp:
+          - *gunnar
+        age:
+          - *jumphost

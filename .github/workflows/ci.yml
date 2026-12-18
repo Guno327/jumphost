@@ -1,0 +1,89 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # weekly nixpkgs (26.11) security updates
+    - cron: "17 9 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Update flake.lock (scheduled runs)
+        if: github.event_name == 'schedule'
+        run: |
+          nix flake update
+          if ! git diff --quiet flake.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "flake.lock: weekly update"
+            git push
+          fi
+
+      - name: Check and build all hosts
+        run: nix flake check -L
+
+  deploy:
+    needs: check
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04-arm
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # scheduled runs deploy the commit made by the check job
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.sha }}
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: SSH setup
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          cat > ~/.ssh/config <<EOF
+          Host *
+            IdentityFile ~/.ssh/deploy
+            UserKnownHostsFile $GITHUB_WORKSPACE/keys/known_hosts
+            StrictHostKeyChecking yes
+          EOF
+          sudo apt-get install -y fish
+
+      - name: Deploy one host at a time
+        run: |
+          for node in $(nix eval --json .#deploy.nodes --apply builtins.attrNames | jq -r '.[]'); do
+            ip=$(nix eval --raw ".#deploy.nodes.$node.hostname")
+            if ! grep -q "^$ip " keys/known_hosts; then
+              echo "::notice::skipping $node ($ip): not provisioned yet"
+              continue
+            fi
+            echo "::group::deploy $node ($ip)"
+            nix run github:serokell/deploy-rs -- --skip-checks ".#$node"
+            echo "::endgroup::"
+
+            echo "::group::check $node"
+            ok=
+            for i in 1 2 3 4 5 6; do
+              if fish tests/test-jumphost.fish "$ip"; then ok=1; break; fi
+              sleep 10
+            done
+            echo "::endgroup::"
+            [ -n "$ok" ] || { echo "::error::$node failed its checks, stopping rollout"; exit 1; }
+          done
